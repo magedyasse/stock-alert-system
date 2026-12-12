@@ -79,15 +79,16 @@ sequenceDiagram
     Worker->>DB: Mark outbox row processed
     Sim->>Redis: XADD price to prices stream
     Engine->>Redis: XREADGROUP price event
-    Engine->>Redis: Find only targets crossed by this price
-    alt An alert was crossed
-        Engine->>DB: Atomically mark active alert triggered
-        Engine->>DB: Insert notification (unique alert_id)
-        Engine->>Redis: Remove triggered alert; acknowledge price
-    else No alert was crossed
-        Engine->>Redis: Acknowledge price; no database write
-    end
+    Engine->>Redis: Find targets crossed by this price
+    Redis-->>Engine: Matching alerts
+    Engine->>DB: Mark alert triggered if still active
+    Engine->>DB: Insert notification with unique alert_id
+    DB-->>Engine: Notification recorded
+    Engine->>Redis: Remove triggered alert and acknowledge price
 ```
+
+If no alert matches, the engine acknowledges the price without writing to
+PostgreSQL. For a match, it logs the notification as JSON.
 
 ### Main components
 
