@@ -1,87 +1,144 @@
 # Real-Time Stock Price Alert System
 
-A user says "notify me when AAPL reaches $190". This system stores that alert,
-watches a stream of price updates, and sends one notification the moment the
-price crosses the target. It is built to the project brief (5,000 symbols,
-5 million users, prices about once per second per symbol, alert delivered in
-under a second).
+Create a price alert such as “notify me when AAPL rises above $190.” The system
+stores it durably, watches a continuous price stream, finds alerts crossed by
+each price, and records one notification per alert.
 
-Stack: Laravel API, Postgres, Redis, two Node services (simulator and engine),
-docker compose, a k6 load test.
+The project demonstrates how to make that flow reliable and efficient:
+PostgreSQL is the source of truth, Redis handles fast price and alert lookups,
+and a transactional outbox bridges durable writes to the matching engine. An
+optional Kafka profile demonstrates a partitioned event-driven variant.
 
-The interesting part of the project is not the happy path. It is three failures
-that this design has by default, each reproduced on purpose and then fixed:
-Redis going down, load making the engine fall behind, and duplicate price events.
-All three are measured below with numbers from a real run.
+> **Presentation summary:** A Laravel API accepts alerts. A background worker
+> safely copies them from PostgreSQL into Redis. A Node.js simulator publishes
+> market prices, and a Node.js matching engine checks only the relevant Redis
+> sorted sets. When an alert crosses its target, a conditional database update
+> and a unique notification key prevent duplicate notifications.
 
----
+The numbers in the benchmark section are measured results from a documented
+test environment; targets such as 5,000 symbols and 5 million users are design
+goals, not guarantees of production capacity.
 
-## 1. The parts
+## System architecture
 
-| Component | What it does | Code |
+The default profile uses Redis Streams for prices and Redis sorted sets for
+active alerts. The dashboard reads current health and metrics from the API.
+
+```mermaid
+flowchart LR
+    User["User / API client"] -->|"create alert"| API["Laravel API"]
+    Browser["English / Arabic dashboard"] -->|"poll health and metrics"| API
+    API -->|"one transaction: alert + outbox"| DB[("PostgreSQL<br/>alerts · outbox · notifications")]
+    DB -->|"pending alert events"| Worker["Outbox worker"]
+    Worker -->|"idempotent ZADD"| Cache[("Redis alert cache<br/>sorted sets by symbol + direction")]
+
+    Sim["Node.js price simulator"] -->|"XADD price events"| Stream[("Redis Stream<br/>prices")]
+    Stream -->|"XREADGROUP"| Engine["Node.js matching engine"]
+    Cache -->|"ZRANGEBYSCORE: crossed alerts"| Engine
+    Engine -->|"conditional trigger + notification insert"| DB
+    Engine -->|"notification JSON log"| Logs["Console / container logs"]
+
+    API -.->|"health probes and dashboard metrics"| DB
+    API -.->|"health probes and telemetry"| Cache
+```
+
+### One alert, end to end
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Client
+    participant API as Laravel API
+    participant DB as PostgreSQL
+    participant Worker as Outbox worker
+    participant Redis as Redis
+    participant Sim as Price simulator
+    participant Engine as Matching engine
+
+    Client->>API: POST /api/alerts
+    API->>DB: BEGIN: insert alert and outbox row
+    DB-->>API: COMMIT
+    API-->>Client: 201 Created
+    Worker->>DB: Claim pending rows (FOR UPDATE SKIP LOCKED)
+    Worker->>Redis: Add alert to symbol/direction sorted set
+    Worker->>DB: Mark outbox row processed
+    Sim->>Redis: XADD price to prices stream
+    Engine->>Redis: XREADGROUP price event
+    Engine->>Redis: Find only targets crossed by this price
+    alt An alert was crossed
+        Engine->>DB: Atomically mark active alert triggered
+        Engine->>DB: Insert notification (unique alert_id)
+        Engine->>Redis: Remove triggered alert; acknowledge price
+        Engine-->>Client: Notification event in application logs
+    else No alert was crossed
+        Engine->>Redis: Acknowledge price; no database write
+    end
+```
+
+### Main components
+
+| Component | Responsibility | Source |
 | --- | --- | --- |
-| API | Accepts alerts, stores them, serves health and read endpoints | `api/` (Laravel) |
-| Outbox worker | Copies waiting alert writes from Postgres into Redis | `api/app/Console/Commands/WorkOutbox.php` |
-| Warm-up job | Loads all active alerts from Postgres into Redis after a restart | `api/app/Console/Commands/WarmupAlerts.php` |
-| Simulator | Makes up prices and pushes them into a Redis Stream | `engine/src/simulator.js` |
-| Engine | Reads prices, finds the alerts they cross, sends the notification | `engine/src/engine.js` |
-| Postgres | The durable record: `alerts`, `outbox`, `notifications` | `api/database/migrations/` |
-| Redis | The fast layer: the price stream and the active alerts | keys below |
+| API and dashboard | Create/list alerts, expose health and live dashboard data | `api/app/Http/Controllers/`, `api/public/dashboard.html` |
+| PostgreSQL | Durable alert, outbox, and notification records | `api/database/migrations/` |
+| Outbox worker | Reliably projects committed alerts into Redis | `api/app/Console/Commands/WorkOutbox.php` |
+| Warm-up command | Rebuilds the active-alert cache from PostgreSQL | `api/app/Console/Commands/WarmupAlerts.php` |
+| Redis | Price stream, alert index, and operational telemetry | `api/app/Services/AlertCache.php`, `engine/src/keys.js` |
+| Price simulator | Generates market-like prices for test symbols | `engine/src/simulator.js` |
+| Matching engine | Consumes prices, matches alerts, records notifications | `engine/src/engine.js` |
+| Optional Kafka services | Kafka transport, consumers, retries, and dead-letter topic | `engine/src/kafka-*.js` |
 
-Redis keys, built by `api/app/Services/AlertCache.php` and `engine/src/keys.js`:
+### Redis data layout
 
+The default `zset` layout indexes alert targets by symbol and direction:
+
+```text
+prices                          Redis Stream of price updates
+alerts:zset:{SYMBOL}:above      Sorted set; score = target price
+alerts:zset:{SYMBOL}:below      Sorted set; score = target price
+alerts:hash:{SYMBOL}            Naive alternative; all alerts for a symbol
 ```
-prices                          stream of price updates
-alerts:zset:{SYMBOL}:above      sorted set, score = target price (the fix)
-alerts:zset:{SYMBOL}:below      same, for "notify me when it drops"
-alerts:hash:{SYMBOL}            one hash with every alert of that symbol (the naive layout)
-```
 
-## 2. How they talk
+For an “above” alert, a price of `$190` only needs targets at or below `$190`;
+for a “below” alert, it needs targets at or above the price. Sorted-set range
+queries return those candidates without scanning every alert for the symbol.
+The hash layout is kept as the intentionally slower comparison in the load
+test.
 
-![architecture](docs/architecture.svg)
+### How reliability works
 
-One alert, end to end:
+- **Alert creation:** alert and outbox row commit together in PostgreSQL. The
+  API does not need Redis to respond successfully.
+- **Cache delivery:** workers claim rows with `FOR UPDATE SKIP LOCKED`, then
+  mark each row processed only after the cache write succeeds. Failed work is
+  retried.
+- **Price processing:** Redis Streams provide consumer-group processing. An
+  alert is triggered only if its database status is still `active`; the
+  notifications table also has a unique constraint on `alert_id`.
+- **Redis recovery:** `php artisan alerts:warmup` repopulates active alerts
+  from PostgreSQL after the cache is lost or flushed.
+- **Notification delivery:** this demo records a notification and emits a JSON
+  log event; it does not send real email, SMS, or push notifications.
 
-1. The client sends `POST /api/alerts`. The API validates it and writes the
-   alert and an outbox row in **one Postgres transaction**, then answers `201`.
-   Redis is not touched, so the answer does not depend on Redis being up.
-2. The outbox worker picks up waiting rows with
-   `SELECT ... FOR UPDATE SKIP LOCKED`, writes them into Redis, and marks them
-   processed. If Redis is down it keeps retrying and the alert is not lost.
-3. The simulator pushes prices into the `prices` stream with `XADD`, about
-   2,000 per second across 5,000 symbols.
-4. The engine reads that stream with `XREADGROUP` and, for each price, asks
-   Redis which alerts it crosses. It reads the sorted set for that symbol and
-   direction with `ZRANGEBYSCORE`, so it only sees the alerts the price reached,
-   not all of them.
-5. For each crossed alert the engine runs one statement that flips the alert to
-   `triggered` **only if it was still active**, and inserts the notification.
-   If the alert was already triggered, the update matches nothing, nothing is
-   inserted, and the duplicate is ignored.
-6. The engine logs one JSON line per notification. That is the mock sender.
-   In production this line is where a push, SMS or email call goes.
-
-A price that crosses nothing costs two Redis reads and no database work.
-
-## 3. Run it
+## Run and demo
 
 ### With Docker
 
 ```bash
-docker compose up --build
+docker compose up --build -d
 ```
 
 That starts Postgres, Redis, the API (which runs the migrations first), the
-outbox worker, the engine and the simulator. The API is on
-http://localhost:8000.
+outbox worker, the engine and the simulator. The API and dashboard are at
+http://localhost:8000. Compose uses PHP 8.3 and Node 22 in its application
+containers; no local PHP installation is needed.
 
-Open http://localhost:8000 for the local dashboard. Use it to create a test
-alert and watch recent alerts, notifications, and API/database/Redis health.
-The dashboard supports English and Arabic, remembers your language choice, and
-switches to a right-to-left layout for Arabic. The default `SIM0000` alert is
-configured to trigger on the next simulated price. The JSON endpoints remain
-available under `/api`.
+Open http://localhost:8000 to present or test the dashboard. It supports
+English and Arabic, remembers the selected language, and switches to
+right-to-left layout for Arabic. Create a test alert for `SIM0000`, direction
+`above`, target `$0.01`; the simulator should cross that target and the
+notification should appear in the dashboard and engine logs. The JSON endpoints
+remain available under `/api`.
 
 ```bash
 curl -X POST http://localhost:8000/api/alerts \
@@ -89,11 +146,19 @@ curl -X POST http://localhost:8000/api/alerts \
   -d '{"user_id":7,"symbol":"AAPL","target_price":190,"direction":"above"}'
 
 curl http://localhost:8000/api/health
+curl http://localhost:8000/api/dashboard
 docker compose logs -f engine
 ```
 
-Watch the engine log: when a simulated price crosses your target you get a
-`{"event":"notification", ...}` line with `latency_ms`.
+When an alert is crossed, the engine logs a JSON event with `alert_id`,
+`symbol`, `price`, and `latency_ms`. This is a demo notification record/log,
+not an external push, email, or SMS delivery.
+
+To stop the default stack:
+
+```bash
+docker compose down
+```
 
 ### Without Docker
 
@@ -117,9 +182,12 @@ Two knobs control which version of the system you are running:
 | --- | --- | --- |
 | `ALERT_MODE` | `outbox` (default), `naive` | how the API gets an alert into Redis (T1) |
 | `ALERT_STORE` | `zset` (default), `hash` | the Redis layout the engine reads (T2) |
+| `STREAM_DRIVER` | `redis` (default), `kafka` | price transport and matching engine |
+| `OUTBOX_TRANSPORT` | `redis` (default), `kafka` | how alert outbox events are forwarded |
 
-Both are read by the API and the engine, so they must match. `naive` + `hash`
-is the broken version; `outbox` + `zset` is the fixed one.
+`ALERT_MODE` is an API setting. `ALERT_STORE` must match between the API and
+engine. `naive` + `hash` enables the intentionally broken comparison paths;
+`outbox` + `zset` is the default Redis design.
 
 ### API
 
@@ -130,8 +198,9 @@ is the broken version; `outbox` + `zset` is the fixed one.
 | GET | `/api/alerts/{id}` | one alert |
 | GET | `/api/notifications?user_id=7` | what has been sent |
 | GET | `/api/health` | can the API reach Postgres and Redis, and what mode is it in |
+| GET | `/api/dashboard` | service health, system metrics, charts, alerts, and notifications |
 
-## 4. The three failures, and the fixes
+## Reliability problems this project addresses
 
 Each one is reproduced first, then fixed. The scripts are in `scripts/`.
 
@@ -251,7 +320,7 @@ notification, and died before removing it from Redis. The alert is still in the
 cache, the price arrives again, and only the conditional update stops a second
 notification.
 
-## 5. The numbers, and where they came from
+## Benchmarks and what they mean
 
 Everything in the tables above was measured by running the code in this repo.
 The machine: 1 vCPU, 2 GB RAM, Ubuntu 22.04. PHP 8.3.37, Laravel 13.46.0,
@@ -287,33 +356,31 @@ To reproduce any row, run the command in its section. `loadtest/bench-engine.mjs
 prints the JSON it measured, and `redis-cli hgetall engine:stats` shows the live
 counters at any time.
 
-## 6. What was actually run, and what was not
+## Verification status
 
-Run and verified end to end on this machine:
+The default Docker profile was built and started during the latest dashboard
+work. The API health endpoint returned HTTP 200 with Postgres and Redis
+reachable, and `/api/dashboard` returned HTTP 200. These checks verify the
+default stack is reachable; they are not a rerun of the acceptance tests or
+the historical benchmark runs below.
 
-- Laravel API on PHP 8.3 with Postgres 19 and Redis 6.0.16: migrations, alert
-  creation in both modes, outbox worker, warm-up command, health endpoint.
-- The engine against real Redis and real Postgres: matching, triggering,
-  notification insert, idempotent replay, cache removal.
-- The simulator at 2,000 prices per second across 5,000 symbols.
-- All three acceptance tests (T1 naive and fixed, T2 both layouts, T3), and the
-  target-scale run in section 5.
+The benchmark tables above contain results recorded from the Linux environment
+described in the benchmark section. They are useful as reproducible project
+evidence, but are not results from the current Windows Docker run.
 
-Not run here:
+Not verified in the latest run:
 
-- **docker compose.** Docker is not available in this environment, so the
-  compose file and the two Dockerfiles are written but unexecuted. The commands
-  in section 3 under "Without Docker" are the ones that were actually run.
-- **k6.** Not installed. `loadtest/k6-alerts.js` is written and takes `RATE`,
-  `DURATION` and `BASE_URL`, but no k6 result appears in this README. The engine
-  numbers come from `loadtest/bench-engine.mjs`, a Node script, instead.
+- **k6 API load test.** `loadtest/k6-alerts.js` accepts `RATE`, `DURATION` and
+  `BASE_URL`; no k6 run result is recorded here. The matching-engine benchmark
+  uses `loadtest/bench-engine.mjs` instead.
 - **API throughput under concurrent load.** The API was served by PHP's built-in
-  server, which handles one request at a time, so a request-per-second number
-  from it would measure the dev server and not the API. Use the k6 script
-  against a php-fpm setup for that number.
-- **Kafka.** Not implemented. See section 8.
+  server in the recorded benchmark, so its request rate was not used as a
+  production throughput claim. Use the k6 script against a production-like
+  PHP server to measure API intake.
+- **Optional Kafka profile.** Kafka services and code are included, but the
+  latest default-profile smoke test did not start or validate Kafka.
 
-## 7. Tests
+## Tests and verification commands
 
 `scripts/` holds the acceptance tests. They drive the running system the same
 way a client would, and they print PASS or FAIL.
@@ -336,26 +403,56 @@ started by hand, override `PSQL_CMD`, `REDIS_CLI_CMD`, `STOP_REDIS`,
 `START_REDIS` and `WORKER_ONCE`. The Node scripts read `REDIS_URL`,
 `DATABASE_URL`, `API` and `PHP_CMD`.
 
-## 8. Kafka (the bonus, not done)
+## Optional Kafka profile
 
-Kafka would replace two pieces without changing the rest:
+The optional Kafka profile is implemented in Compose and the Node services.
+Enable it by selecting Kafka for both the price stream and outbox transport,
+then starting the `kafka` profile:
 
-- The `prices` stream becomes a topic with about 12 partitions, keyed by symbol
-  so one symbol always lands on one partition and stays ordered. The engine
-  becomes a consumer group and gains partitions as you add instances.
-- The engine publishes to `alerts.triggered` instead of notifying directly, and
-  a notification service consumes it, which separates matching from delivery.
+```bash
+STREAM_DRIVER=kafka OUTBOX_TRANSPORT=kafka docker compose --profile kafka up --build
+```
 
-The outbox table maps straight onto this: the worker publishes to
-`alerts.created` instead of writing Redis, or Debezium streams the outbox table
-into Kafka. The idempotent update from T3 is what makes at-least-once safe, and
-it would still be doing the work.
+In PowerShell:
 
-It is not here because the brief makes it a bonus, and because the core system
-had to be measured first. Adding Kafka without the measurements above would have
-been decoration.
+```powershell
+$env:STREAM_DRIVER = 'kafka'
+$env:OUTBOX_TRANSPORT = 'kafka'
+docker compose --profile kafka up --build
+```
 
-## 9. Files
+The Kafka variant keeps PostgreSQL as the source of truth. The outbox bridge
+publishes `alerts.created`; the cache consumer builds the Redis alert index.
+Prices are keyed by symbol in the `prices` topic, and the Kafka engine consumer
+group matches them against that index. Triggered events are written to a
+second durable outbox and published to `alerts.triggered`; the notification
+consumer records them in PostgreSQL. Failed processing can be retried and
+sent to `alerts.dlq`.
+
+```mermaid
+flowchart LR
+    API["Laravel API"] --> DB[("PostgreSQL<br/>outbox + trigger_outbox")]
+    DB --> Bridge["Kafka outbox bridge"]
+    Bridge --> Created[("Kafka topic<br/>alerts.created")]
+    Created --> CacheConsumer["Alert-cache consumer"]
+    CacheConsumer --> Redis[("Redis alert index")]
+
+    Simulator["Price simulator"] --> Prices[("Kafka topic<br/>prices · key = symbol")]
+    Prices --> Engine["Kafka matching engine"]
+    Redis --> Engine
+    Engine --> DB
+    DB --> Publisher["Trigger outbox publisher"]
+    Publisher --> Triggered[("Kafka topic<br/>alerts.triggered")]
+    Triggered --> Notifications["Notification consumer"]
+    Notifications --> DB
+    Notifications -.-> DLQ[("alerts.dlq")]
+```
+
+Kafka services are opt-in so the default Redis-only stack stays small. The
+Kafka profile uses a single broker with 12 partitions for local demonstration;
+that configuration is not a production availability topology.
+
+## Repository map
 
 ```
 api/                 Laravel API
@@ -375,6 +472,6 @@ loadtest/
   k6-alerts.js                               k6 script for the intake path
 scripts/
   t1-redis-outage.sh  t2-load.sh  t3-duplicate-replay.mjs  seed-load-test.sql
-docs/architecture.svg                        the diagram above
+docs/architecture.svg                        static architecture diagram
 docker-compose.yml                           Postgres, Redis, API, worker, engine, simulator
 ```
