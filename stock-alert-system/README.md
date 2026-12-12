@@ -84,7 +84,6 @@ sequenceDiagram
         Engine->>DB: Atomically mark active alert triggered
         Engine->>DB: Insert notification (unique alert_id)
         Engine->>Redis: Remove triggered alert; acknowledge price
-        Note right of Engine: Emit notification JSON event to application logs
     else No alert was crossed
         Engine->>Redis: Acknowledge price; no database write
     end
