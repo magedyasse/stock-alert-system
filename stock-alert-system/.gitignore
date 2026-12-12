@@ -1,0 +1,39 @@
+# Dependencies
+**/node_modules/
+**/vendor/
+
+# Environment files and local credentials
+**/.env
+**/.env.*
+!**/.env.example
+**/auth.json
+
+# Laravel runtime and build output
+api/public/build/
+api/public/hot
+api/public/storage
+api/storage/*.key
+api/storage/logs/*.log
+api/storage/framework/cache/data/*
+api/storage/framework/sessions/*
+api/storage/framework/views/*
+api/storage/framework/testing/*
+api/bootstrap/cache/*.php
+!api/bootstrap/cache/.gitignore
+
+# Test and tool output
+**/.phpunit.result.cache
+**/.phpunit.cache/
+coverage/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Local databases and archives
+*.sqlite
+*.sqlite-*
+*.zip
+
+# OS and editor files
+.DS_Store
+Thumbs.db

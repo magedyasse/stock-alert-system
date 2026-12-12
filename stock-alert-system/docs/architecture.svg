@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="850" viewBox="0 0 1240 850" font-family="Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#3d4f4d"/>
+    </marker>
+    <marker id="arrowRed" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#b3402f"/>
+    </marker>
+  </defs>
+
+  <rect width="1240" height="850" fill="#ffffff"/>
+
+  <text x="40" y="46" font-size="23" font-weight="bold" fill="#16211f">Real-Time Stock Price Alert System: how the pieces talk</text>
+  <text x="40" y="72" font-size="13" fill="#5b6b69">One docker compose stack. Client writes alerts, the simulator writes prices, the engine joins them.</text>
+
+  <!-- Client -->
+  <rect x="40" y="120" width="150" height="80" rx="10" fill="#ffffff" stroke="#2f6f6a" stroke-width="2"/>
+  <text x="115" y="152" font-size="15" font-weight="bold" fill="#16211f" text-anchor="middle">Client</text>
+  <text x="115" y="174" font-size="12" fill="#5b6b69" text-anchor="middle">app or k6</text>
+
+  <!-- API -->
+  <rect x="300" y="110" width="220" height="100" rx="10" fill="#ffffff" stroke="#2f6f6a" stroke-width="2"/>
+  <text x="410" y="140" font-size="15" font-weight="bold" fill="#16211f" text-anchor="middle">API (Laravel)</text>
+  <text x="410" y="163" font-size="12" fill="#5b6b69" text-anchor="middle">POST /api/alerts</text>
+  <text x="410" y="181" font-size="12" fill="#5b6b69" text-anchor="middle">GET /api/health</text>
+
+  <!-- Postgres -->
+  <rect x="900" y="100" width="290" height="160" rx="10" fill="#f3f8f7" stroke="#2f6f6a" stroke-width="2"/>
+  <text x="1045" y="130" font-size="15" font-weight="bold" fill="#16211f" text-anchor="middle">Postgres</text>
+  <text x="920" y="157" font-size="12" fill="#3d4f4d">alerts (durable source of truth)</text>
+  <text x="920" y="180" font-size="12" fill="#3d4f4d">outbox (waiting Redis writes)</text>
+  <text x="920" y="203" font-size="12" fill="#3d4f4d">notifications (sent alerts)</text>
+  <text x="920" y="232" font-size="11" fill="#7a8a88">index on (symbol, status)</text>
+
+  <!-- Outbox worker -->
+  <rect x="900" y="310" width="290" height="80" rx="10" fill="#ffffff" stroke="#2f6f6a" stroke-width="2"/>
+  <text x="1045" y="340" font-size="15" font-weight="bold" fill="#16211f" text-anchor="middle">Outbox worker</text>
+  <text x="1045" y="362" font-size="12" fill="#5b6b69" text-anchor="middle">php artisan outbox:work</text>
+
+  <!-- Redis -->
+  <rect x="480" y="300" width="320" height="240" rx="10" fill="#f3f8f7" stroke="#2f6f6a" stroke-width="2"/>
+  <text x="640" y="330" font-size="15" font-weight="bold" fill="#16211f" text-anchor="middle">Redis</text>
+  <text x="500" y="358" font-size="12" fill="#3d4f4d">stream prices</text>
+  <text x="500" y="380" font-size="11" fill="#7a8a88">simulator XADD, engine XREADGROUP</text>
+  <text x="500" y="410" font-size="12" fill="#3d4f4d">zset alerts:zset:SYM:above</text>
+  <text x="500" y="429" font-size="11" fill="#7a8a88">score = target price (the fix)</text>
+  <text x="500" y="456" font-size="12" fill="#3d4f4d">zset alerts:zset:SYM:below</text>
+  <text x="500" y="484" font-size="12" fill="#3d4f4d">hash alerts:hash:SYM</text>
+  <text x="500" y="503" font-size="11" fill="#7a8a88">every alert, scanned per price (naive)</text>
+
+  <!-- Simulator -->
+  <rect x="40" y="600" width="230" height="90" rx="10" fill="#ffffff" stroke="#2f6f6a" stroke-width="2"/>
+  <text x="155" y="630" font-size="15" font-weight="bold" fill="#16211f" text-anchor="middle">Simulator (Node)</text>
+  <text x="155" y="652" font-size="12" fill="#5b6b69" text-anchor="middle">random walk prices</text>
+  <text x="155" y="672" font-size="12" fill="#5b6b69" text-anchor="middle">5000 symbols</text>
+
+  <!-- Engine -->
+  <rect x="480" y="600" width="320" height="100" rx="10" fill="#ffffff" stroke="#2f6f6a" stroke-width="2"/>
+  <text x="640" y="630" font-size="15" font-weight="bold" fill="#16211f" text-anchor="middle">Engine (Node)</text>
+  <text x="640" y="654" font-size="12" fill="#5b6b69" text-anchor="middle">reads prices, matches alerts</text>
+  <text x="640" y="674" font-size="12" fill="#5b6b69" text-anchor="middle">one notification per alert</text>
+
+  <!-- Mock sender -->
+  <rect x="480" y="760" width="320" height="70" rx="10" fill="#ffffff" stroke="#2f6f6a" stroke-width="2"/>
+  <text x="640" y="790" font-size="15" font-weight="bold" fill="#16211f" text-anchor="middle">Mock sender</text>
+  <text x="640" y="812" font-size="12" fill="#5b6b69" text-anchor="middle">one log line per notification</text>
+
+  <!-- Naive note -->
+  <rect x="40" y="300" width="380" height="130" rx="10" fill="#fdf5f3" stroke="#b3402f" stroke-width="2" stroke-dasharray="7 5"/>
+  <text x="58" y="328" font-size="14" font-weight="bold" fill="#b3402f">T1 naive path (the bug)</text>
+  <text x="58" y="352" font-size="12" fill="#5b3a34">POST /api/alerts saves the alert, then writes</text>
+  <text x="58" y="371" font-size="12" fill="#5b3a34">Redis inside the same request.</text>
+  <text x="58" y="395" font-size="12" fill="#5b3a34">Redis down: HTTP 500 but the alert is saved,</text>
+  <text x="58" y="414" font-size="12" fill="#5b3a34">so the client retry stores a duplicate.</text>
+
+  <!-- arrows -->
+  <line x1="190" y1="160" x2="296" y2="160" stroke="#3d4f4d" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="243" y="150" font-size="11" fill="#3d4f4d" text-anchor="middle">POST alert</text>
+
+  <line x1="520" y1="160" x2="896" y2="160" stroke="#3d4f4d" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="708" y="150" font-size="11" fill="#3d4f4d" text-anchor="middle">alert + outbox row in one transaction</text>
+
+  <line x1="1045" y1="260" x2="1045" y2="306" stroke="#3d4f4d" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="1055" y="288" font-size="11" fill="#3d4f4d">poll, SKIP LOCKED</text>
+
+  <line x1="896" y1="350" x2="804" y2="350" stroke="#3d4f4d" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="842" y="340" font-size="11" fill="#3d4f4d" text-anchor="end">ZADD alert</text>
+
+  <path d="M 270 645 L 400 645 L 400 544" fill="none" stroke="#3d4f4d" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="410" y="600" font-size="11" fill="#3d4f4d">XADD prices</text>
+
+  <line x1="640" y1="544" x2="640" y2="596" stroke="#3d4f4d" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="650" y="575" font-size="11" fill="#3d4f4d">XREADGROUP prices</text>
+
+  <path d="M 790 600 L 870 600 L 870 180 L 896 180" fill="none" stroke="#3d4f4d" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="884" y="400" font-size="11" fill="#3d4f4d" transform="rotate(-90 884 400)" text-anchor="middle">UPDATE alert, INSERT notification</text>
+
+  <line x1="640" y1="704" x2="640" y2="756" stroke="#3d4f4d" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="650" y="735" font-size="11" fill="#3d4f4d">log line</text>
+
+  <line x1="420" y1="365" x2="476" y2="365" stroke="#b3402f" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrowRed)"/>
+  <text x="448" y="356" font-size="10" fill="#b3402f" text-anchor="middle">naive</text>
+</svg>

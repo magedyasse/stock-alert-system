@@ -1,0 +1,8 @@
+vendor
+node_modules
+.git
+storage/logs/*.log
+storage/framework/cache/data/*
+storage/framework/sessions/*
+storage/framework/views/*
+.env

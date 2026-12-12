@@ -1,0 +1,16 @@
+{
+  "name": "stock-alert-system-tools",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Benchmark and acceptance-test helpers. The application itself is in api/ (Laravel) and engine/ (Node).",
+  "scripts": {
+    "bench": "node loadtest/bench-engine.mjs",
+    "test:t2": "bash scripts/t2-load.sh",
+    "test:t3": "node scripts/t3-duplicate-replay.mjs"
+  },
+  "dependencies": {
+    "ioredis": "^5.4.1",
+    "pg": "^8.13.1"
+  }
+}

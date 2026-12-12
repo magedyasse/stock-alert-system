@@ -1,0 +1,16 @@
+{
+  "name": "stock-alert-engine",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Price simulator and matching engine for the real-time stock alert system",
+  "scripts": {
+    "engine": "node src/engine.js",
+    "simulator": "node src/simulator.js"
+  },
+  "dependencies": {
+    "ioredis": "^5.4.1",
+    "kafkajs": "^2.2.4",
+    "pg": "^8.13.1"
+  }
+}

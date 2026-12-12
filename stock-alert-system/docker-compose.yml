@@ -1,0 +1,215 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: alerts
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d alerts"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "no", "--save", ""]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # Laravel API. Runs the migrations, then serves on :8000.
+  api:
+    build: ./api
+    environment: &api-env
+      APP_ENV: local
+      APP_DEBUG: "true"
+      APP_KEY: ${APP_KEY:-base64:D79qLcBYMO0CukwdmIymA0+P3EExZIyNb5BRGny4Cy4=}
+      DB_CONNECTION: pgsql
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_DATABASE: alerts
+      DB_USERNAME: postgres
+      DB_PASSWORD: postgres
+      REDIS_CLIENT: phpredis
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PREFIX: ""
+      CACHE_STORE: file
+      SESSION_DRIVER: file
+      QUEUE_CONNECTION: sync
+      # naive | outbox  (T1)     hash | zset  (T2)
+      ALERT_MODE: ${ALERT_MODE:-outbox}
+      ALERT_STORE: ${ALERT_STORE:-zset}
+      OUTBOX_TRANSPORT: ${OUTBOX_TRANSPORT:-redis}
+      STREAM_DRIVER: ${STREAM_DRIVER:-redis}
+    command: >
+      sh -c "php artisan migrate --force &&
+             php -S 0.0.0.0:8000 -t public public/index.php"
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Copies outbox rows into Redis. Keeps retrying while Redis is down.
+  outbox-worker:
+    build: ./api
+    environment: *api-env
+    command: php artisan outbox:work --sleep=1
+    depends_on:
+      - api
+
+  # Matching engine. Add more replicas to share the stream (same CONSUMER_GROUP).
+  engine:
+    build: ./engine
+    environment: &engine-env
+      STREAM_DRIVER: ${STREAM_DRIVER:-redis}
+      KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
+      REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/alerts
+      ALERT_STORE: ${ALERT_STORE:-zset}
+      ALERT_KEY_PREFIX: alerts
+      PRICE_STREAM: ${PRICE_TOPIC:-prices}
+      PRICE_TOPIC: ${PRICE_TOPIC:-prices}
+      CONSUMER_GROUP: ${CONSUMER_GROUP:-engine}
+    command:
+      - sh
+      - -c
+      - 'if [ "$${STREAM_DRIVER}" = kafka ]; then exec node src/kafka-engine.js; else exec node src/engine.js; fi'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Fake market data: 5,000 symbols, about 5,000 prices per second.
+  simulator:
+    build: ./engine
+    environment: *engine-env
+    command: node src/simulator.js --symbols=5000 --rate=${SIMULATOR_RATE:-5000} --duration=0 --stream=${PRICE_TOPIC:-prices}
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  kafka:
+    image: apache/kafka:4.1.1
+    profiles: ["kafka"]
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_NUM_PARTITIONS: "12"
+    ports:
+      - "9094:9094"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  kafka-topics:
+    image: apache/kafka:4.1.1
+    profiles: ["kafka"]
+    entrypoint: ["/bin/bash", "-lc"]
+    command:
+      - >
+        set -e;
+        until /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list >/dev/null 2>&1; do sleep 2; done;
+        for topic in prices alerts.created alerts.triggered alerts.dlq; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$topic" --partitions 12 --replication-factor 1;
+        done
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  kafka-outbox-bridge:
+    build: ./engine
+    profiles: ["kafka"]
+    environment: *engine-env
+    command: node src/kafka-outbox-bridge.js
+    depends_on:
+      kafka-topics:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+
+  kafka-cache-consumer:
+    build: ./engine
+    profiles: ["kafka"]
+    environment: *engine-env
+    command: node src/kafka-cache-consumer.js
+    depends_on:
+      kafka-topics:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  kafka-trigger-publisher:
+    build: ./engine
+    profiles: ["kafka"]
+    environment: *engine-env
+    command: node src/kafka-trigger-publisher.js
+    depends_on:
+      kafka-topics:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+
+  kafka-notification-service:
+    build: ./engine
+    profiles: ["kafka"]
+    environment: *engine-env
+    command: node src/kafka-notification-service.js
+    depends_on:
+      kafka-topics:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+
+  kafka-lag-monitor:
+    build: ./engine
+    profiles: ["kafka"]
+    environment: *engine-env
+    command: node src/kafka-lag-monitor.js
+    depends_on:
+      kafka-topics:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  # Optional: docker compose --profile loadtest run --rm k6
+  k6:
+    image: grafana/k6:latest
+    profiles: ["loadtest"]
+    environment:
+      BASE_URL: http://api:8000
+      RATE: "200"
+      DURATION: 30s
+    volumes:
+      - ./loadtest:/scripts:ro
+    command: run /scripts/k6-alerts.js
+    depends_on:
+      - api
+
+volumes:
+  pgdata:
