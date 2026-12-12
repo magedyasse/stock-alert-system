@@ -19,6 +19,21 @@ The numbers in the benchmark section are measured results from a documented
 test environment; targets such as 5,000 symbols and 5 million users are design
 goals, not guarantees of production capacity.
 
+### A short project walkthrough
+
+1. **The API accepts an alert** and writes it with an outbox event in one
+   PostgreSQL transaction.
+2. **The worker updates the Redis alert index** without making alert creation
+   depend on Redis availability.
+3. **The simulator publishes prices** into a stream; the engine compares each
+   price against only the matching symbol's crossed targets.
+4. **The database claims the alert once** and records its notification. The
+   dashboard and logs make the flow observable.
+
+The key design point is that PostgreSQL is durable state, Redis is the fast
+matching index, and the outbox plus idempotent writes keep those responsibilities
+separate.
+
 ## System architecture
 
 The default profile uses Redis Streams for prices and Redis sorted sets for
@@ -69,7 +84,7 @@ sequenceDiagram
         Engine->>DB: Atomically mark active alert triggered
         Engine->>DB: Insert notification (unique alert_id)
         Engine->>Redis: Remove triggered alert; acknowledge price
-        Engine-->>Client: Notification event in application logs
+        Note over Engine: Emit notification JSON event to application logs
     else No alert was crossed
         Engine->>Redis: Acknowledge price; no database write
     end
@@ -265,7 +280,7 @@ Both versions run on the same data: 100,000 alerts on one symbol.
 ./scripts/t2-load.sh
 ```
 
-Measured on this machine (see section 5 for the hardware):
+Measured on this machine (see “Benchmarks and what they mean” for the hardware):
 
 | | hash (naive) | zset (fix) | zset (fix) |
 | --- | --- | --- | --- |
