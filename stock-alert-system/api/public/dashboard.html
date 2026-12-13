@@ -72,7 +72,7 @@
     .status.warning::before { background: #ffd166; }
     .status.bad { border-color: #6b3b47; background: #351f2a; color: #ffabb0; }
     .status.bad::before { background: var(--red); }
-    .content-grid { display: grid; grid-template-columns: minmax(285px, .76fr) minmax(0, 1.55fr); gap: 17px; align-items: start; }
+    .content-grid { display: grid; grid-template-columns: minmax(285px, .76fr) minmax(0, 1.55fr); gap: 17px; margin-top: 24px; align-items: start; }
     .panel { min-width: 0; padding: 22px; }
     .panel-heading { display: flex; align-items: start; justify-content: space-between; gap: 14px; margin-bottom: 20px; }
     h2 { margin: 0; color: #f2f6fb; font-size: 17px; letter-spacing: -.01em; }
@@ -139,6 +139,15 @@
     .latency-bad { color: var(--red); }
     .warning-note { border: 1px solid #6b5630; border-radius: 10px; padding: 11px 13px; background: #2c2618; color: #f1d48b; font-size: 11px; line-height: 1.6; }
     .muted { color: var(--muted); }
+    .toast-container { position: fixed; z-index: 20; inset-inline-end: 20px; bottom: 20px; display: grid; width: min(390px, calc(100vw - 28px)); gap: 10px; pointer-events: none; }
+    .toast { display: grid; grid-template-columns: 28px minmax(0, 1fr) 28px; align-items: start; gap: 11px; border: 1px solid #2e6555; border-radius: 14px; padding: 14px; background: linear-gradient(145deg, #173b34, #112a2a); box-shadow: 0 16px 42px #0008; color: #edf2fa; pointer-events: auto; animation: toast-in .22s ease-out; }
+    .toast-icon { display: grid; width: 28px; height: 28px; place-items: center; border-radius: 50%; background: #54ddb01f; color: var(--green); font-weight: 800; }
+    .toast-title { margin: 1px 0 5px; color: #a5eed2; font-size: 13px; font-weight: 750; }
+    .toast-message { color: #d3e2e0; font-size: 12px; line-height: 1.6; }
+    .toast-dismiss { display: grid; width: 28px; height: 28px; place-items: center; border: 0; border-radius: 8px; background: transparent; color: #a9c5bd; cursor: pointer; font-size: 18px; }
+    .toast-dismiss:hover { background: #ffffff12; color: #fff; }
+    @keyframes toast-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    @media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
 
     html[dir="rtl"] .eyebrow { letter-spacing: 0; }
     html[dir="rtl"] h1 { letter-spacing: 0; }
@@ -189,6 +198,7 @@
   </style>
 </head>
 <body>
+  <div id="toast-container" class="toast-container" role="status" aria-live="polite" aria-atomic="false"></div>
   <div class="shell">
     <header class="topbar">
       <a class="brand" href="/" aria-label="Pulse dashboard">
@@ -467,6 +477,7 @@
         matchingLabel:'Alert matching',matchingDescription:'Live engine heartbeats and counters. The Redis implementation uses Sorted Sets.',activeWorkers:'Active workers',evaluatedPrices:'Evaluated prices',matchingOperations:'Matching operations',engineFailures:'Failed processing',queueSize:'Pending queue / Kafka lag',matchingResult:'Matching result',noMatches:'No matched notifications recorded yet.',triggeredResult:'Notification recorded',
         reliabilityLabel:'Reliability',transactionalOutbox:'Transactional outbox',outboxDescription:'Live counts and retry information from the PostgreSQL outbox table.',totalEvents:'Total events',pendingEvents:'Pending',processedEvents:'Processed',retryCount:'Retry count',oldestPending:'Oldest pending age',outboxRate:'Processing rate',lastSuccess:'Last successful pass',eventId:'Event ID',processedAt:'Processed at',lastError:'Last error',noOutbox:'No outbox events.',retrying:'Retrying',reliability:'Reliability & idempotency',reliabilityDescription:'Exactly-once is not claimed; conditional updates and database uniqueness prevent duplicate notifications.',
         duplicatesDetected:'Duplicate events detected',duplicatesPrevented:'Duplicates prevented',processingAttempts:'Failed processing attempts',notificationFailures:'Notification failures',systemUptime:'Engine process uptime',recoveryStatus:'Recovery status',kafkaLag:'Kafka consumer lag',deadLetters:'Dead-letter messages',reliabilityWarning:'Warning: {count} pending outbox events; oldest is {age} seconds.',documentedBenchmark:'Documented benchmark',optimizationResults:'Optimization results',notLive:'Not live metrics',processingDelay:'Alert processing delay',engineCpu:'Engine CPU utilization',before:'Before',after:'After',benchmarkSource:'Reference values from the project brief; these were not reproduced on this machine.',
+        toastTitle:'Price alert triggered',toastAbove:'{symbol} crossed above its ${target} target (price: ${price}).',toastBelow:'{symbol} crossed below its ${target} target (price: ${price}).',dismissToast:'Dismiss notification',
         noData:'No measured data',ms:'ms',perSecond:'/ sec',seconds:'s',languageButton:'العربية',languageLabel:'Switch language to Arabic',
       },
       ar: {
@@ -492,6 +503,7 @@
         matchingLabel:'مطابقة التنبيهات',matchingDescription:'نبضات وعدادات مباشرة للمحرك. يستخدم التنفيذ Redis Sorted Sets.',activeWorkers:'العاملون النشطون',evaluatedPrices:'الأسعار المقيمة',matchingOperations:'عمليات المطابقة',engineFailures:'المعالجة الفاشلة',queueSize:'الطابور المعلّق / تأخر Kafka',matchingResult:'نتيجة المطابقة',noMatches:'لا توجد إشعارات مطابقة مسجلة بعد.',triggeredResult:'تم تسجيل الإشعار',
         reliabilityLabel:'الاعتمادية',transactionalOutbox:'سجل الأحداث المعاملي',outboxDescription:'أعداد المحاولات والأحداث من جدول سجل الأحداث في PostgreSQL.',totalEvents:'إجمالي الأحداث',pendingEvents:'معلّق',processedEvents:'تمت المعالجة',retryCount:'عدد الإعادات',oldestPending:'عمر أقدم حدث معلّق',outboxRate:'معدل المعالجة',lastSuccess:'آخر معالجة ناجحة',eventId:'رقم الحدث',processedAt:'وقت المعالجة',lastError:'آخر خطأ',noOutbox:'لا توجد أحداث في السجل.',retrying:'إعادة المحاولة',reliability:'الاعتمادية ومنع التكرار',reliabilityDescription:'لا ندّعي التنفيذ مرة واحدة تماماً؛ تمنع التحديثات الشرطية والقيود الفريدة تكرار الإشعارات.',
         duplicatesDetected:'الأحداث المكررة المكتشفة',duplicatesPrevented:'التكرارات التي تم منعها',processingAttempts:'محاولات المعالجة الفاشلة',notificationFailures:'إخفاقات الإشعارات',systemUptime:'مدة تشغيل المحرك',recoveryStatus:'حالة التعافي',kafkaLag:'تأخر مستهلك Kafka',deadLetters:'رسائل قائمة الرسائل الميتة',reliabilityWarning:'تحذير: {count} حدث معلّق في سجل الأحداث؛ أقدمها منذ {age} ثانية.',documentedBenchmark:'قياس موثق',optimizationResults:'نتائج التحسين',notLive:'ليست مقاييس مباشرة',processingDelay:'تأخير معالجة التنبيه',engineCpu:'استخدام معالج المحرك',before:'قبل',after:'بعد',benchmarkSource:'قيم مرجعية من موجز المشروع؛ لم تتم إعادة قياسها على هذا الجهاز.',
+        toastTitle:'تم تفعيل تنبيه السعر',toastAbove:'تجاوز {symbol} السعر المستهدف ${target} (السعر الحالي: ${price}).',toastBelow:'انخفض {symbol} إلى ما دون السعر المستهدف ${target} (السعر الحالي: ${price}).',dismissToast:'إغلاق الإشعار',
         noData:'لا توجد بيانات مقاسة',ms:'مللي ثانية',perSecond:'/ ثانية',seconds:'ث',
         languageButton:'English',languageLabel:'Switch language to English',
       },
@@ -506,6 +518,8 @@
     let snapshot = null;
     let alertPage = 1;
     let filterTimer;
+    let notificationBaselineAt = null;
+    const seenNotificationIds = new Set();
 
     function t(key, values = {}) {
       return (translations[language][key] || key).replace(/\{(\w+)\}/g, (_, name) => String(values[name] ?? ''));
@@ -542,6 +556,73 @@
         return;
       }
       element.innerHTML = rows.map(makeRow).join('');
+    }
+
+    function showNotificationToast(notification) {
+      const container = document.getElementById('toast-container');
+      const toast = document.createElement('article');
+      toast.className = 'toast';
+      toast.dir = language === 'ar' ? 'rtl' : 'ltr';
+
+      const icon = document.createElement('span');
+      icon.className = 'toast-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = '!';
+
+      const content = document.createElement('div');
+      const title = document.createElement('div');
+      title.className = 'toast-title';
+      title.textContent = t('toastTitle');
+      const message = document.createElement('div');
+      message.className = 'toast-message';
+      message.textContent = t(notification.direction === 'below' ? 'toastBelow' : 'toastAbove', {
+        symbol: notification.symbol,
+        target: formatNumber(notification.target_price, 2),
+        price: formatNumber(notification.price, 2),
+      });
+      content.append(title, message);
+
+      const dismiss = document.createElement('button');
+      dismiss.className = 'toast-dismiss';
+      dismiss.type = 'button';
+      dismiss.setAttribute('aria-label', t('dismissToast'));
+      dismiss.textContent = '×';
+      dismiss.addEventListener('click', () => toast.remove());
+
+      toast.append(icon, content, dismiss);
+      container.append(toast);
+      window.setTimeout(() => toast.remove(), 7000);
+    }
+
+    function observeNotifications(notifications, generatedAt) {
+      const rows = notifications || [];
+      const currentSnapshotAt = Date.parse(generatedAt);
+
+      if (notificationBaselineAt === null) {
+        rows.forEach((row) => seenNotificationIds.add(String(row.id)));
+        notificationBaselineAt = Number.isFinite(currentSnapshotAt) ? currentSnapshotAt : Date.now();
+        return;
+      }
+
+      rows
+        .slice()
+        .reverse()
+        .forEach((row) => {
+          const id = String(row.id);
+          if (seenNotificationIds.has(id)) return;
+          seenNotificationIds.add(id);
+          const createdAt = Date.parse(row.created_at);
+          if (Number.isFinite(createdAt) && createdAt > notificationBaselineAt) {
+            showNotificationToast(row);
+          }
+        });
+
+      while (seenNotificationIds.size > 500) {
+        seenNotificationIds.delete(seenNotificationIds.values().next().value);
+      }
+      if (Number.isFinite(currentSnapshotAt)) {
+        notificationBaselineAt = Math.max(notificationBaselineAt, currentSnapshotAt);
+      }
     }
 
     function serviceLabel(status) {
@@ -721,6 +802,7 @@
       document.getElementById('alerts-next').disabled = !alertsPage || alertsPage.current_page >= alertsPage.last_page;
 
       const notifications = metrics.notifications;
+      observeNotifications(notifications.recent, data.generated_at);
       document.getElementById('notification-count').textContent = t(notifications.recent?.length === 1 ? 'eventCountOne' : 'eventCount', { count: notifications.total ?? 0 });
       const notificationStatus = document.getElementById('notification-status').value;
       const rows = notificationStatus === 'delivered' || notificationStatus === 'all' ? notifications.recent : [];
@@ -742,10 +824,11 @@
         const params = new URLSearchParams({
           page: String(alertPage),
           per_page: '10',
-          symbol: document.getElementById('filter-symbol').value.trim(),
           status: document.getElementById('filter-status').value,
           direction: document.getElementById('filter-direction').value,
         });
+        const symbolFilter = document.getElementById('filter-symbol').value.trim();
+        if (symbolFilter) params.set('symbol', symbolFilter);
         const userId = document.getElementById('filter-user-id').value || document.getElementById('user-id').value;
         if (userId) params.set('user_id', userId);
         params.set('notification_status', document.getElementById('notification-status').value);
